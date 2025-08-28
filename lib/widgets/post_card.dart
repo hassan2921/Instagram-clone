@@ -1,0 +1,289 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/material.dart';
+import 'package:instagram_clone/models/user.dart' as model;
+import 'package:instagram_clone/providers/user_provider.dart';
+import 'package:instagram_clone/resources/firestore_methods.dart';
+import 'package:instagram_clone/screens/comments_screen.dart';
+import 'package:instagram_clone/utils/colors.dart';
+import 'package:instagram_clone/utils/global_variable.dart';
+import 'package:instagram_clone/utils/utils.dart';
+import 'package:instagram_clone/widgets/like_animation.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+
+class PostCard extends StatefulWidget {
+  final dynamic snap;
+  const PostCard({super.key, required this.snap});
+
+  @override
+  State<PostCard> createState() => _PostCardState();
+}
+
+class _PostCardState extends State<PostCard> {
+  int commentLen = 0;
+  bool isLikeAnimating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    fetchCommentLen();
+  }
+
+  // Fetch comment length safely
+  fetchCommentLen() async {
+    try {
+      QuerySnapshot snap = await FirebaseFirestore.instance
+          .collection('posts')
+          .doc(widget.snap['postId'])
+          .collection('comments')
+          .get();
+      commentLen = snap.docs.length;
+    } catch (err) {
+      if (mounted) showSnackBar(context, err.toString());
+    }
+    if (mounted) setState(() {});
+  }
+
+  deletePost(String postId) async {
+    try {
+      await FireStoreMethods().deletePost(postId);
+    } catch (err) {
+      if (mounted) showSnackBar(context, err.toString());
+    }
+  }
+
+  void handleLike(model.User user) async {
+    final liked = widget.snap['likes'].contains(user.uid);
+
+    // Optimistic UI update immediately
+    setState(() {
+      if (liked) {
+        widget.snap['likes'].remove(user.uid);
+      } else {
+        widget.snap['likes'].add(user.uid);
+      }
+      isLikeAnimating = true;
+    });
+
+    // Update Firestore without sending full list
+    await FireStoreMethods().likePost(
+      widget.snap['postId'].toString(),
+      user.uid,
+      liked, // true = unlike, false = like
+    );
+
+    // Notify post owner only if liked
+    if (!liked && user.uid != widget.snap['uid']) {
+      await FireStoreMethods().addNotification(
+        userId: widget.snap['uid'],
+        username: user.username,
+        profilePic: user.photoUrl,
+        postId: widget.snap['postId'],
+        type: 'like',
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Get user safely
+    final model.User? user = Provider.of<UserProvider>(context).getUser;
+
+    if (user == null) {
+      // User not loaded yet, show loader
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    final width = MediaQuery.of(context).size.width;
+
+    return Container(
+      decoration: BoxDecoration(
+        border: Border.all(
+          color: width > webScreenSize ? secondaryColor : mobileBackgroundColor,
+        ),
+        color: mobileBackgroundColor,
+      ),
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Column(
+        children: [
+          // HEADER
+          Container(
+            padding: const EdgeInsets.symmetric(
+              vertical: 4,
+              horizontal: 16,
+            ).copyWith(right: 0),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 16,
+                  backgroundImage: NetworkImage(
+                    widget.snap['profImage'].toString(),
+                  ),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: Text(
+                      widget.snap['username'].toString(),
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+                if (user.uid == widget.snap['uid'])
+                  IconButton(
+                    onPressed: () {
+                      showDialog(
+                        useRootNavigator: false,
+                        context: context,
+                        builder: (context) {
+                          return Dialog(
+                            child: ListView(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              shrinkWrap: true,
+                              children: [
+                                InkWell(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 12,
+                                      horizontal: 16,
+                                    ),
+                                    child: const Text("Delete"),
+                                  ),
+                                  onTap: () {
+                                    deletePost(
+                                      widget.snap['postId'].toString(),
+                                    );
+                                    Navigator.of(context).pop();
+                                  },
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      );
+                    },
+                    icon: const Icon(Icons.more_vert),
+                  ),
+              ],
+            ),
+          ),
+
+          // IMAGE (no double-tap)
+          SizedBox(
+            height: MediaQuery.of(context).size.height * 0.35,
+            width: double.infinity,
+            child: Image.network(
+              widget.snap['postUrl'].toString(),
+              fit: BoxFit.cover,
+            ),
+          ),
+          AnimatedOpacity(
+            duration: const Duration(milliseconds: 200),
+            opacity: isLikeAnimating ? 1 : 0,
+            child: LikeAnimation(
+              isAnimating: isLikeAnimating,
+              duration: const Duration(milliseconds: 400),
+              onEnd: () => setState(() => isLikeAnimating = false),
+              child: const Icon(Icons.favorite, color: Colors.white, size: 100),
+            ),
+          ),
+
+          // LIKE & COMMENT BUTTONS
+          Row(
+            children: [
+              LikeAnimation(
+                isAnimating: isLikeAnimating,
+                smallLike: true,
+                onEnd: () => setState(() => isLikeAnimating = false),
+                child: IconButton(
+                  icon: widget.snap['likes'].contains(user.uid)
+                      ? const Icon(Icons.favorite, color: Colors.red)
+                      : const Icon(Icons.favorite_border),
+                  onPressed: () => handleLike(user),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.comment_outlined),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (context) => CommentsScreen(
+                      postId: widget.snap['postId'].toString(),
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(icon: const Icon(Icons.send), onPressed: () {}),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.bottomRight,
+                  child: IconButton(
+                    icon: const Icon(Icons.bookmark_border),
+                    onPressed: () {},
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          // DESCRIPTION & COMMENTS
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${widget.snap['likes'].length} likes',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.only(top: 8),
+                  child: RichText(
+                    text: TextSpan(
+                      style: const TextStyle(color: primaryColor),
+                      children: [
+                        TextSpan(
+                          text: widget.snap['username'].toString(),
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        TextSpan(text: ' ${widget.snap['description']}'),
+                      ],
+                    ),
+                  ),
+                ),
+                InkWell(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Text(
+                      'View all $commentLen comments',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        color: secondaryColor,
+                      ),
+                    ),
+                  ),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (context) => CommentsScreen(
+                        postId: widget.snap['postId'].toString(),
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Text(
+                    DateFormat.yMMMd().format(
+                      widget.snap['datePublished'].toDate(),
+                    ),
+                    style: const TextStyle(color: secondaryColor),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
